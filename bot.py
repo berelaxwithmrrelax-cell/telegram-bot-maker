@@ -138,7 +138,8 @@ async def _verify_bot_token(token: str) -> tuple[int, str]:
 
 
 @router.message(Command("start"))
-async def cmd_start(message: Message) -> None:
+async def cmd_start(message: Message, state: FSMContext) -> None:
+    await state.clear()
     if not _is_allowed(message.from_user.id if message.from_user else None):
         await message.answer("You are not authorized to use this Bot Maker.")
         return
@@ -162,8 +163,8 @@ async def cmd_start(message: Message) -> None:
 
 
 @router.message(Command("help"))
-async def cmd_help(message: Message) -> None:
-    await cmd_start(message)
+async def cmd_help(message: Message, state: FSMContext) -> None:
+    await cmd_start(message, state)
 
 
 @router.message(Command("cancel"))
@@ -174,6 +175,7 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
 
 @router.message(Command("newbot"))
 async def cmd_newbot(message: Message, state: FSMContext) -> None:
+    await state.clear()
     if not _is_allowed(message.from_user.id if message.from_user else None):
         await message.answer("Access denied.")
         return
@@ -208,11 +210,15 @@ async def cb_choose_template(query: CallbackQuery, state: FSMContext) -> None:
         )
 
 
-@router.message(CreateBotStates.waiting_token, F.text)
+@router.message(CreateBotStates.waiting_token, F.text & ~F.text.startswith("/"))
 async def step_token(message: Message, state: FSMContext) -> None:
     token = (message.text or "").strip()
     if ":" not in token:
         await message.answer("That does not look like a valid BotFather token. Please paste a valid token or /cancel.")
+        return
+    if STORE.token_exists(token):
+        await state.clear()
+        await message.answer("This bot token is already registered. Manage it in /mybots.")
         return
 
     checking = await message.answer("Verifying token with Telegram...")
@@ -230,7 +236,7 @@ async def step_token(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(CreateBotStates.waiting_welcome, F.text)
+@router.message(CreateBotStates.waiting_welcome, F.text & ~F.text.startswith("/"))
 async def step_welcome(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -274,7 +280,8 @@ async def _send_my_bots(target_message: Message, owner_id: int) -> None:
 
 
 @router.message(Command("mybots"))
-async def cmd_mybots(message: Message) -> None:
+async def cmd_mybots(message: Message, state: FSMContext) -> None:
+    await state.clear()
     if not message.from_user or not _is_allowed(message.from_user.id):
         return
     await _send_my_bots(message, message.from_user.id)
@@ -351,7 +358,7 @@ async def cb_bot_control(query: CallbackQuery, state: FSMContext) -> None:
             await query.message.answer(str(exc))
 
 
-@router.message(ManageBotStates.waiting_new_welcome, F.text)
+@router.message(ManageBotStates.waiting_new_welcome, F.text & ~F.text.startswith("/"))
 async def handle_new_welcome(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -365,7 +372,7 @@ async def handle_new_welcome(message: Message, state: FSMContext) -> None:
     await message.answer(f"Welcome message updated for @{record.bot_username}!")
 
 
-@router.message(ManageBotStates.waiting_faq_rule, F.text)
+@router.message(ManageBotStates.waiting_faq_rule, F.text & ~F.text.startswith("/"))
 async def handle_add_faq_rule(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -384,7 +391,7 @@ async def handle_add_faq_rule(message: Message, state: FSMContext) -> None:
     await message.answer(f"FAQ rule added: '{rule.keyword}' -> '{rule.reply_text}'")
 
 
-@router.message(ManageBotStates.waiting_broadcast, F.text)
+@router.message(ManageBotStates.waiting_broadcast, F.text & ~F.text.startswith("/"))
 async def handle_broadcast(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return

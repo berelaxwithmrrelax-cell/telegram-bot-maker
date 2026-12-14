@@ -62,9 +62,15 @@ class TestBotFactory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.add_child_codes(coupon_bot.id, pid, ["SPOT-1", "SPOT-2"]), 2)
         order = self.store.create_child_order(coupon_bot.id, 77, "buyer", pid)
         self.store.submit_child_payment(coupon_bot.id, order.id, 77, "UTR777")
+        self.assertEqual(len(self.store.list_child_pending_orders(coupon_bot.id)), 1)
         delivered = self.store.approve_child_order(coupon_bot.id, order.id)
         self.assertEqual(delivered.status, "delivered")
         self.assertEqual(delivered.delivered_code, "SPOT-1")
+
+        order2 = self.store.create_child_order(coupon_bot.id, 78, "buyer2", pid)
+        rejected = self.store.reject_child_order(coupon_bot.id, order2.id)
+        self.assertEqual(rejected.status, "rejected")
+        self.assertTrue(self.store.token_exists("222:COUPONTOKEN1234"))
 
     def test_build_all_10_child_dispatchers(self) -> None:
         self.assertEqual(len(VALID_TEMPLATES), 10)

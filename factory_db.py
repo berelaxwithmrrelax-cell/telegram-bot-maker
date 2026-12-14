@@ -194,6 +194,11 @@ class FactoryStore:
             row = conn.execute("SELECT * FROM managed_bots WHERE id = ?", (record_id,)).fetchone()
         return self._row_to_bot(row) if row else None
 
+    def token_exists(self, token: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM managed_bots WHERE token = ?", (token.strip(),)).fetchone()
+        return row is not None
+
     def get_owner_bot(self, record_id: int, owner_id: int) -> ManagedBot | None:
         with self._connect() as conn:
             row = conn.execute(
@@ -444,6 +449,49 @@ class FactoryStore:
         order = self.get_child_order(record_id, order_id)
         assert order is not None
         return order
+
+    def reject_child_order(self, record_id: int, order_id: int) -> ChildOrder:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, status FROM child_orders WHERE id = ? AND bot_record_id = ?",
+                (order_id, record_id),
+            ).fetchone()
+            if not row:
+                raise ValueError(f"Order #{order_id} not found.")
+            if row["status"] == "delivered":
+                raise ValueError(f"Order #{order_id} is already delivered.")
+            conn.execute("UPDATE child_orders SET status = 'rejected' WHERE id = ?", (order_id,))
+        order = self.get_child_order(record_id, order_id)
+        assert order is not None
+        return order
+
+    def list_child_pending_orders(self, record_id: int) -> list[ChildOrder]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT o.id, o.user_id, o.username, o.product_id, p.title AS product_title,
+                       o.amount, o.payment_ref, o.status, o.delivered_code
+                FROM child_orders o
+                JOIN child_products p ON p.id = o.product_id
+                WHERE o.bot_record_id = ? AND o.status = 'pending_approval'
+                ORDER BY o.id DESC LIMIT 20
+                """,
+                (record_id,),
+            ).fetchall()
+        return [
+            ChildOrder(
+                id=r["id"],
+                user_id=r["user_id"],
+                username=r["username"],
+                product_id=r["product_id"],
+                product_title=r["product_title"],
+                amount=r["amount"],
+                payment_ref=r["payment_ref"],
+                status=r["status"],
+                delivered_code=r["delivered_code"],
+            )
+            for r in rows
+        ]
 
     def get_child_order(self, record_id: int, order_id: int) -> ChildOrder | None:
         with self._connect() as conn:

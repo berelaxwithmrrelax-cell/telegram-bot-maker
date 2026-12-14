@@ -29,7 +29,9 @@ TEMPLATE_MENU_COMMANDS: dict[str, list[tuple[str, str]]] = {
         ("myorders", "View your orders and codes"),
         ("addproduct", "Admin: Add coupon product"),
         ("addcode", "Admin: Add coupon codes"),
+        ("pending", "Admin: View pending orders"),
         ("approve", "Admin: Approve an order"),
+        ("reject", "Admin: Reject an order"),
     ],
     "notes": [
         ("start", "Show notes menu"),
@@ -45,6 +47,7 @@ TEMPLATE_MENU_COMMANDS: dict[str, list[tuple[str, str]]] = {
     ],
     "fileinfo": [
         ("start", "Show your IDs and instructions"),
+        ("id", "Show your User & Chat ID"),
         ("help", "Show help"),
     ],
     "faq": [("start", "Show welcome & FAQ topics"), ("help", "Show help")],
@@ -56,10 +59,13 @@ TEMPLATE_MENU_COMMANDS: dict[str, list[tuple[str, str]]] = {
 
 TEMPLATE_START_HINTS: dict[str, str] = {
     "music": "Commands:\n/play <song name or URL>\n/search <song name>\n(Or just send any song name directly!)",
-    "coupon": "Customer: /coupons, /buy <id>, /pay <order_id> <ref>, /myorders\nOwner: /addproduct <title> | <price>, /addcode <id> <c1,c2>, /approve <order_id>",
-    "notes": "Commands:\n/add <note>\n/list\n/done <id>\n/clear",
-    "poll": "Usage:\n/poll Question | Option 1 | Option 2 | Option 3",
-    "fileinfo": "Send any text, photo, video, audio, sticker, or document to inspect its Telegram IDs.",
+    "coupon": (
+        "Customer: /coupons, /buy <id>, /pay <order_id> <ref>, /myorders\n"
+        "Owner: /addproduct <title> | <price>, /addcode <id> <c1,c2>, /pending, /approve <id>, /reject <id>"
+    ),
+    "notes": "Commands:\n/add <note> (or send any text directly!)\n/list\n/done <id>\n/clear",
+    "poll": "Usage:\n/poll Question | Option 1 | Option 2 | Option 3\n(Or send `Question | Opt 1 | Opt 2` directly!)",
+    "fileinfo": "Send any text, photo, video, audio, sticker, or document to inspect its Telegram IDs (or /id).",
     "faq": "Ask any question! (Owner can add keyword rules from the Bot Maker /mybots dashboard.)",
     "support": "Send any message here and it will be forwarded directly to support.",
     "feedback": "Send your feedback or suggestion anytime.",
@@ -117,7 +123,7 @@ def _register_music(router: Router, record: ManagedBot, store: FactoryStore | No
             path = Path(ydl.prepare_filename(info))
             return path, str(info.get("title") or "Song"), str(info.get("uploader") or "Artist"), int(info.get("duration") or 0)
 
-    async def _send_song(chat_id: int, target: str, bot: Bot, status_msg: Message) -> None:
+    async def _send_song(chat_id: int, target: str, bot: Bot, status_msg: Message | bool | None) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 path, title, artist, dur = await asyncio.to_thread(_download_yt, target, Path(tmp))
@@ -129,9 +135,13 @@ def _register_music(router: Router, record: ManagedBot, store: FactoryStore | No
                     duration=dur or None,
                     caption=f"{title} — {artist}",
                 )
-                await status_msg.delete()
+                if isinstance(status_msg, Message):
+                    await status_msg.delete()
             except Exception as exc:
-                await status_msg.edit_text(f"Could not fetch song: {exc}")
+                if isinstance(status_msg, Message):
+                    await status_msg.edit_text(f"Could not fetch song: {exc}")
+                else:
+                    await bot.send_message(chat_id=chat_id, text=f"Could not fetch song: {exc}")
 
     @router.message(Command("play"))
     async def music_play(message: Message, command: CommandObject, bot: Bot) -> None:
@@ -275,7 +285,14 @@ def _register_coupon(router: Router, record: ManagedBot, store: FactoryStore | N
             await message.answer(str(exc))
             return
         await message.answer(f"Payment ref saved for Order #{order.id}. Awaiting owner approval.")
-        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Approve & Deliver", callback_data=f"capprove:{order.id}")]])
+        markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="Approve & Deliver", callback_data=f"capprove:{order.id}"),
+                    InlineKeyboardButton(text="Reject", callback_data=f"creject:{order.id}"),
+                ]
+            ]
+        )
         await bot.send_message(
             chat_id=record.owner_id,
             text=f"[@{record.bot_username}] Order #{order.id} ({order.product_title}) Ref: {order.payment_ref}",
@@ -291,6 +308,7 @@ def _register_coupon(router: Router, record: ManagedBot, store: FactoryStore | N
     @router.message(Command("addproduct"))
     async def c_addproduct(message: Message, command: CommandObject) -> None:
         if not message.from_user or message.from_user.id != record.owner_id:
+            await message.answer("Owner access required.")
             return
         parts = [p.strip() for p in (command.args or "").split("|")]
         if len(parts) < 2 or not parts[0]:
@@ -305,6 +323,7 @@ def _register_coupon(router: Router, record: ManagedBot, store: FactoryStore | N
     @router.message(Command("addcode"))
     async def c_addcode(message: Message, command: CommandObject) -> None:
         if not message.from_user or message.from_user.id != record.owner_id:
+            await message.answer("Owner access required.")
             return
         parts = (command.args or "").split(maxsplit=1)
         if len(parts) < 2 or not parts[0].isdigit():
@@ -316,9 +335,33 @@ def _register_coupon(router: Router, record: ManagedBot, store: FactoryStore | N
         except ValueError as exc:
             await message.answer(str(exc))
 
+    @router.message(Command("pending"))
+    async def c_pending(message: Message) -> None:
+        if not message.from_user or message.from_user.id != record.owner_id:
+            await message.answer("Owner access required.")
+            return
+        orders = store.list_child_pending_orders(record.id)
+        if not orders:
+            await message.answer("No pending orders.")
+            return
+        for o in orders:
+            markup = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(text="Approve & Deliver", callback_data=f"capprove:{o.id}"),
+                        InlineKeyboardButton(text="Reject", callback_data=f"creject:{o.id}"),
+                    ]
+                ]
+            )
+            await message.answer(
+                f"Order #{o.id} - {o.product_title} ({o.amount:.2f}) | Ref: {o.payment_ref}",
+                reply_markup=markup,
+            )
+
     @router.message(Command("approve"))
     async def c_approve(message: Message, command: CommandObject, bot: Bot) -> None:
         if not message.from_user or message.from_user.id != record.owner_id:
+            await message.answer("Owner access required.")
             return
         arg = (command.args or "").strip()
         if not arg.isdigit():
@@ -331,20 +374,48 @@ def _register_coupon(router: Router, record: ManagedBot, store: FactoryStore | N
         except ValueError as exc:
             await message.answer(str(exc))
 
-    @router.callback_query(F.data.startswith("capprove:"))
-    async def cb_capprove(query: CallbackQuery, bot: Bot) -> None:
+    @router.message(Command("reject"))
+    async def c_reject(message: Message, command: CommandObject, bot: Bot) -> None:
+        if not message.from_user or message.from_user.id != record.owner_id:
+            await message.answer("Owner access required.")
+            return
+        arg = (command.args or "").strip()
+        if not arg.isdigit():
+            await message.answer("Usage: /reject <order_id>")
+            return
+        try:
+            order = store.reject_child_order(record.id, int(arg))
+            await bot.send_message(chat_id=order.user_id, text=f"Order #{order.id} ({order.product_title}) was rejected.")
+            await message.answer(f"Order #{order.id} rejected.")
+        except ValueError as exc:
+            await message.answer(str(exc))
+
+    @router.callback_query(F.data.startswith(("capprove:", "creject:")))
+    async def cb_capproval(query: CallbackQuery, bot: Bot) -> None:
         await query.answer()
         if query.from_user.id != record.owner_id or not query.message:
             return
-        oid = (query.data or "").split(":", 1)[1]
+        action, _, oid = (query.data or "").partition(":")
         if not oid.isdigit():
             return
         try:
-            order = store.approve_child_order(record.id, int(oid))
-            await bot.send_message(chat_id=order.user_id, text=f"Order #{order.id} approved! Code: {order.delivered_code}")
-            await query.message.edit_text(f"Order #{order.id} approved & delivered.")
+            if action == "capprove":
+                order = store.approve_child_order(record.id, int(oid))
+                await bot.send_message(chat_id=order.user_id, text=f"Order #{order.id} approved! Code: {order.delivered_code}")
+                await query.message.edit_text(f"Order #{order.id} approved & delivered.")
+            else:
+                order = store.reject_child_order(record.id, int(oid))
+                await bot.send_message(chat_id=order.user_id, text=f"Order #{order.id} ({order.product_title}) was rejected.")
+                await query.message.edit_text(f"Order #{order.id} rejected.")
         except ValueError as exc:
             await query.message.answer(str(exc))
+
+    @router.message(F.text & ~F.text.startswith("/"))
+    async def c_plain_fallback(message: Message) -> None:
+        await message.answer(
+            "Use the buttons below or /coupons to browse deals.",
+            reply_markup=start_markup_for("coupon"),
+        )
 
 
 def _register_notes(router: Router, record: ManagedBot, store: FactoryStore | None, get_welcome: Callable[[], str]) -> None:
@@ -354,7 +425,7 @@ def _register_notes(router: Router, record: ManagedBot, store: FactoryStore | No
     def _notes_text(user_id: int) -> str:
         rows = store.list_notes(record.id, user_id)
         if not rows:
-            return "No notes yet. Add one with /add <text>"
+            return "No notes yet. Send any text or use /add <text>"
         return "\n".join(f"{'[x]' if done else '[ ]'} #{nid}: {txt}" for nid, txt, done in rows)
 
     @router.message(Command("add"))
@@ -363,7 +434,7 @@ def _register_notes(router: Router, record: ManagedBot, store: FactoryStore | No
             await message.answer("Usage: /add <task or note>")
             return
         nid = store.add_note(record.id, message.from_user.id, command.args or "")
-        await message.answer(f"Saved note #{nid}.")
+        await message.answer(f"Saved note #{nid}.", reply_markup=start_markup_for("notes"))
 
     @router.message(Command("list"))
     async def n_list(message: Message) -> None:
@@ -392,20 +463,34 @@ def _register_notes(router: Router, record: ManagedBot, store: FactoryStore | No
         removed = store.clear_notes(record.id, message.from_user.id)
         await message.answer(f"Cleared {removed} note(s).")
 
+    @router.message(F.text & ~F.text.startswith("/"))
+    async def n_plain_save(message: Message) -> None:
+        if not message.from_user or not (message.text or "").strip():
+            return
+        nid = store.add_note(record.id, message.from_user.id, message.text or "")
+        await message.answer(f"Saved note #{nid}.", reply_markup=start_markup_for("notes"))
+
 
 def _register_poll(router: Router, record: ManagedBot, store: FactoryStore | None, get_welcome: Callable[[], str]) -> None:
-    @router.message(Command("poll"))
-    async def p_poll(message: Message, command: CommandObject) -> None:
-        parts = [p.strip() for p in (command.args or "").split("|") if p.strip()]
+    async def _send_poll(message: Message, raw: str) -> None:
+        parts = [p.strip() for p in raw.split("|") if p.strip()]
         if len(parts) < 3:
             await message.answer("Usage: /poll Question | Option 1 | Option 2 | ...")
             return
-        await message.answer_poll(question=parts[0][:300], options=parts[1:11], is_anonymous=False)
+        options = [opt[:100] for opt in parts[1:11]]
+        await message.answer_poll(question=parts[0][:300], options=options, is_anonymous=False)
+
+    @router.message(Command("poll"))
+    async def p_poll(message: Message, command: CommandObject) -> None:
+        await _send_poll(message, command.args or "")
+
+    @router.message(F.text & ~F.text.startswith("/"))
+    async def p_plain_poll(message: Message) -> None:
+        await _send_poll(message, message.text or "")
 
 
 def _register_fileinfo(router: Router, record: ManagedBot, store: FactoryStore | None, get_welcome: Callable[[], str]) -> None:
-    @router.message(~Command("start", "help"))
-    async def f_inspect(message: Message) -> None:
+    async def _reply_ids(message: Message) -> None:
         uid = message.from_user.id if message.from_user else "unknown"
         lines = [f"User ID: {uid}", f"Chat ID: {message.chat.id}", f"Chat Type: {message.chat.type}"]
         if message.document:
@@ -419,6 +504,14 @@ def _register_fileinfo(router: Router, record: ManagedBot, store: FactoryStore |
         elif message.sticker:
             lines.append(f"Sticker File ID: {message.sticker.file_id}")
         await message.answer("\n".join(lines))
+
+    @router.message(Command("id"))
+    async def f_id(message: Message) -> None:
+        await _reply_ids(message)
+
+    @router.message(~Command("start", "help"))
+    async def f_inspect(message: Message) -> None:
+        await _reply_ids(message)
 
 
 TEMPLATE_BUILDERS = {

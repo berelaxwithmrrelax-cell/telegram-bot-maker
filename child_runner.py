@@ -73,6 +73,10 @@ def build_child_dispatcher(record: ManagedBot, store: FactoryStore | None = None
         async def child_echo(message: Message) -> None:
             await message.answer(message.text or "")
 
+        @router.message()
+        async def child_echo_non_text(message: Message) -> None:
+            await message.answer("Send any text message to echo it back.")
+
     elif record.template == "faq":
 
         @router.message(F.text)
@@ -88,7 +92,7 @@ def build_child_dispatcher(record: ManagedBot, store: FactoryStore | None = None
                     topics = ", ".join(r.keyword for r in rules)
                     await message.answer(f"{_current_welcome()}\n\nAvailable FAQ keywords: {topics}")
                     return
-            await message.answer(_current_welcome())
+            await message.answer(f"{_current_welcome()}\n\n(No FAQ rules configured yet.)")
 
     elif record.template == "feedback":
 
@@ -125,12 +129,13 @@ def build_child_dispatcher(record: ManagedBot, store: FactoryStore | None = None
                 f"Support message from {message.from_user.full_name} "
                 f"(@{message.from_user.username or 'no_username'}, ID: {message.from_user.id}):"
             )
-            await bot.send_message(chat_id=record.owner_id, text=header)
+            hdr = await bot.send_message(chat_id=record.owner_id, text=header)
             fwd = await bot.copy_message(
                 chat_id=record.owner_id,
                 from_chat_id=message.chat.id,
                 message_id=message.message_id,
             )
+            reply_map[hdr.message_id] = message.from_user.id
             reply_map[fwd.message_id] = message.from_user.id
             await message.answer("Your message was forwarded to support.")
 
