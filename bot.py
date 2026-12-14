@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from dotenv import load_dotenv
 
 from child_runner import BotManager
-from factory_db import FactoryStore, mask_token
+from factory_db import FactoryStore, ManagedBot, mask_token
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -28,13 +28,15 @@ def _parse_allowed_users() -> set[int]:
 
 ALLOWED_USERS = _parse_allowed_users()
 STORE = FactoryStore(os.getenv("DB_PATH", "bot_factory.db"))
-MANAGER = BotManager()
+MANAGER = BotManager(store=STORE)
 router = Router()
 
 DEFAULT_WELCOMES = {
     "welcome": "Hello! Thanks for messaging me.",
     "support": "Welcome to Support! Send your message here and our team will reply.",
     "echo": "Echo Bot ready! Send any text message.",
+    "faq": "Welcome! Ask a question and I'll reply with the matching FAQ answer.",
+    "feedback": "Send your feedback or suggestion here — our team reads every message!",
 }
 
 
@@ -42,6 +44,12 @@ class CreateBotStates(StatesGroup):
     choosing_template = State()
     waiting_token = State()
     waiting_welcome = State()
+
+
+class ManageBotStates(StatesGroup):
+    waiting_new_welcome = State()
+    waiting_faq_rule = State()
+    waiting_broadcast = State()
 
 
 def _is_allowed(user_id: int | None) -> bool:
@@ -54,10 +62,50 @@ def _template_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="Welcome Bot (Auto-reply)", callback_data="tpl:welcome")],
-            [InlineKeyboardButton(text="Support Forwarder Bot", callback_data="tpl:support")],
+            [InlineKeyboardButton(text="Support Forwarder Bot (2-Way)", callback_data="tpl:support")],
+            [InlineKeyboardButton(text="FAQ Auto-Reply Bot", callback_data="tpl:faq")],
+            [InlineKeyboardButton(text="Feedback / Lead Collector", callback_data="tpl:feedback")],
             [InlineKeyboardButton(text="Echo Bot", callback_data="tpl:echo")],
         ]
     )
+
+
+def _bot_dashboard_view(record: ManagedBot) -> tuple[str, InlineKeyboardMarkup]:
+    live = "running" if MANAGER.is_running(record.id) else record.status
+    users = STORE.get_user_count(record.id)
+    rules = STORE.list_faq_rules(record.id)
+    toggle_text = "Stop" if live == "running" else "Start"
+    toggle_action = "stop" if live == "running" else "start"
+
+    text = (
+        f"@{record.bot_username} (#{record.id})\n"
+        f"Template: {record.template} | Status: {live}\n"
+        f"Users: {users} | Messages: {record.message_count}\n"
+        f"Token: {mask_token(record.token)}\n"
+        f"Welcome: {record.welcome_text}"
+    )
+    if record.template == "faq":
+        text += f"\nFAQ Rules: {len(rules)}"
+
+    buttons: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(text=toggle_text, callback_data=f"bot:{toggle_action}:{record.id}"),
+            InlineKeyboardButton(text="Edit Welcome", callback_data=f"bot:editwelcome:{record.id}"),
+        ],
+        [
+            InlineKeyboardButton(text="Broadcast", callback_data=f"bot:broadcast:{record.id}"),
+            InlineKeyboardButton(text="Delete", callback_data=f"bot:delete:{record.id}"),
+        ],
+    ]
+    if record.template == "faq":
+        buttons.insert(
+            1,
+            [
+                InlineKeyboardButton(text="Add FAQ Rule", callback_data=f"bot:addfaq:{record.id}"),
+                InlineKeyboardButton(text="View FAQs", callback_data=f"bot:listfaq:{record.id}"),
+            ],
+        )
+    return text, InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 async def _verify_bot_token(token: str) -> tuple[int, str]:
@@ -77,15 +125,16 @@ async def cmd_start(message: Message) -> None:
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="Create New Bot", callback_data="factory:new")],
-            [InlineKeyboardButton(text="My Bots", callback_data="factory:list")],
+            [InlineKeyboardButton(text="My Bots Dashboard", callback_data="factory:list")],
         ]
     )
     await message.answer(
         "Welcome to Telegram Bot Maker!\n"
-        "Create and host working Telegram bots directly inside Telegram.\n\n"
+        "Create, customize, and host live Telegram bots directly inside Telegram.\n\n"
+        "Templates: Welcome, Support (2-way), FAQ Auto-Reply, Feedback Collector, Echo.\n\n"
         "Commands:\n"
         "/newbot - Create & launch a new bot\n"
-        "/mybots - Manage your created bots\n"
+        "/mybots - Manage bots, stats, FAQ rules & broadcast\n"
         "/cancel - Cancel current setup\n"
         "/help - Show instructions",
         reply_markup=keyboard,
@@ -100,7 +149,7 @@ async def cmd_help(message: Message) -> None:
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer("Current bot setup cancelled.")
+    await message.answer("Current operation cancelled.")
 
 
 @router.message(Command("newbot"))
@@ -186,10 +235,11 @@ async def step_welcome(message: Message, state: FSMContext) -> None:
 
     await MANAGER.start_bot(record)
     await state.clear()
+    extra = "\nUse /mybots → Add FAQ Rule to configure keyword replies!" if template == "faq" else ""
     await message.answer(
         f"Your bot @{record.bot_username} is now LIVE!\n"
         f"Template: {record.template}\n"
-        f"Manage it anytime with /mybots."
+        f"Manage it anytime with /mybots.{extra}"
     )
 
 
@@ -199,23 +249,8 @@ async def _send_my_bots(target_message: Message, owner_id: int) -> None:
         await target_message.answer("You haven't created any bots yet. Use /newbot to build one.")
         return
     for b in bots:
-        live = "running" if MANAGER.is_running(b.id) else b.status
-        toggle_text = "Stop" if live == "running" else "Start"
-        toggle_action = "stop" if live == "running" else "start"
-        markup = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(text=toggle_text, callback_data=f"bot:{toggle_action}:{b.id}"),
-                    InlineKeyboardButton(text="Delete", callback_data=f"bot:delete:{b.id}"),
-                ]
-            ]
-        )
-        await target_message.answer(
-            f"@{b.bot_username} (#{b.id})\n"
-            f"Template: {b.template} | Status: {live}\n"
-            f"Token: {mask_token(b.token)}",
-            reply_markup=markup,
-        )
+        text, markup = _bot_dashboard_view(b)
+        await target_message.answer(text, reply_markup=markup)
 
 
 @router.message(Command("mybots"))
@@ -233,7 +268,7 @@ async def cb_factory_list(query: CallbackQuery) -> None:
 
 
 @router.callback_query(F.data.startswith("bot:"))
-async def cb_bot_control(query: CallbackQuery) -> None:
+async def cb_bot_control(query: CallbackQuery, state: FSMContext) -> None:
     await query.answer()
     parts = (query.data or "").split(":")
     if len(parts) != 3 or not parts[2].isdigit():
@@ -246,22 +281,105 @@ async def cb_bot_control(query: CallbackQuery) -> None:
         if action == "stop":
             await MANAGER.stop_bot(record_id)
             record = STORE.set_status(record_id, owner_id, "stopped")
-            msg = f"Stopped @{record.bot_username}."
+            text, markup = _bot_dashboard_view(record)
+            if query.message:
+                await query.message.edit_text(text, reply_markup=markup)
         elif action == "start":
             record = STORE.set_status(record_id, owner_id, "running")
             await MANAGER.start_bot(record)
-            msg = f"Started @{record.bot_username}."
+            text, markup = _bot_dashboard_view(record)
+            if query.message:
+                await query.message.edit_text(text, reply_markup=markup)
         elif action == "delete":
             await MANAGER.stop_bot(record_id)
             STORE.delete_bot(record_id, owner_id)
-            msg = f"Deleted bot #{record_id}."
-        else:
-            return
+            if query.message:
+                await query.message.edit_text(f"Deleted bot #{record_id}.")
+        elif action == "editwelcome":
+            if not STORE.get_owner_bot(record_id, owner_id):
+                return
+            await state.update_data(target_bot_id=record_id)
+            await state.set_state(ManageBotStates.waiting_new_welcome)
+            if query.message:
+                await query.message.answer("Send the new /start welcome message (or /cancel):")
+        elif action == "addfaq":
+            if not STORE.get_owner_bot(record_id, owner_id):
+                return
+            await state.update_data(target_bot_id=record_id)
+            await state.set_state(ManageBotStates.waiting_faq_rule)
+            if query.message:
+                await query.message.answer(
+                    "Send FAQ rule in format: `keyword = reply message`\n"
+                    "Example: `price = Plans start at 199 INR` (or /cancel)"
+                )
+        elif action == "listfaq":
+            if not STORE.get_owner_bot(record_id, owner_id):
+                return
+            rules = STORE.list_faq_rules(record_id)
+            if not rules:
+                msg = "No FAQ rules added yet."
+            else:
+                msg = "FAQ Rules:\n" + "\n".join(f"- {r.keyword} -> {r.reply_text}" for r in rules)
+            if query.message:
+                await query.message.answer(msg)
+        elif action == "broadcast":
+            if not STORE.get_owner_bot(record_id, owner_id):
+                return
+            await state.update_data(target_bot_id=record_id)
+            await state.set_state(ManageBotStates.waiting_broadcast)
+            if query.message:
+                await query.message.answer("Send the broadcast message to deliver to all users of this bot (or /cancel):")
     except ValueError as exc:
-        msg = str(exc)
+        if query.message:
+            await query.message.answer(str(exc))
 
-    if query.message:
-        await query.message.edit_text(msg)
+
+@router.message(ManageBotStates.waiting_new_welcome, F.text)
+async def handle_new_welcome(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    data = await state.get_data()
+    record_id = data["target_bot_id"]
+    try:
+        record = STORE.update_welcome(record_id, message.from_user.id, message.text or "")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await state.clear()
+    await message.answer(f"Welcome message updated for @{record.bot_username}!")
+
+
+@router.message(ManageBotStates.waiting_faq_rule, F.text)
+async def handle_add_faq_rule(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    raw = message.text or ""
+    if "=" not in raw:
+        await message.answer("Please use format: keyword = reply message")
+        return
+    kw, reply = raw.split("=", 1)
+    data = await state.get_data()
+    try:
+        rule = STORE.add_faq_rule(data["target_bot_id"], message.from_user.id, kw, reply)
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await state.clear()
+    await message.answer(f"FAQ rule added: '{rule.keyword}' -> '{rule.reply_text}'")
+
+
+@router.message(ManageBotStates.waiting_broadcast, F.text)
+async def handle_broadcast(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    data = await state.get_data()
+    record = STORE.get_owner_bot(data["target_bot_id"], message.from_user.id)
+    await state.clear()
+    if not record:
+        await message.answer("Bot not found.")
+        return
+    sent, failed = await MANAGER.broadcast(record, message.text or "")
+    await message.answer(f"Broadcast finished for @{record.bot_username}: {sent} sent, {failed} failed.")
 
 
 async def on_startup() -> None:

@@ -1,16 +1,21 @@
 # Telegram Bot Maker (Bot Factory)
 
-A Python Telegram bot that lets users create, configure, start, stop, and delete live Telegram bots directly inside Telegram using tokens from [@BotFather](https://t.me/BotFather).
+A Python Telegram bot that lets users create, customize, host, monitor, and broadcast through live Telegram bots directly inside Telegram using tokens from [@BotFather](https://t.me/BotFather).
 
 ## Features
-- Interactive `/newbot` wizard inside Telegram
-- Live token verification via Telegram `getMe` API
-- Three ready-to-use bot templates:
-  - **Welcome Bot** — Auto-replies with a custom greeting
-  - **Support Forwarder Bot** — Forwards user messages to the bot owner and relays replies back
+- Interactive `/newbot` wizard inside Telegram with live token verification (`getMe`)
+- Five built-in bot templates:
+  - **Welcome Bot** — Auto-replies with a customizable greeting
+  - **Support Forwarder Bot** — Two-way relay between users and the bot owner
+  - **FAQ Auto-Reply Bot** — Keyword-triggered replies managed from `/mybots`
+  - **Feedback / Lead Collector Bot** — Collects and forwards submissions to the owner
   - **Echo Bot** — Echoes incoming text messages
-- Concurrent child bot hosting in one `asyncio` runtime
-- Persistent SQLite registry with automatic child bot recovery on restart (`/mybots` to Start/Stop/Delete)
+- Per-bot live dashboard in `/mybots`:
+  - User & message count analytics
+  - Edit Welcome text live without restarting
+  - Add / view FAQ keyword rules
+  - Broadcast announcements to all users of a child bot
+  - Start / Stop / Delete controls with SQLite auto-recovery on restart
 
 ## Setup
 1. Install dependencies:
@@ -24,5 +29,5 @@ A Python Telegram bot that lets users create, configure, start, stop, and delete
    ```
 4. Run unit tests:
    ```bash
-   python -m unittest discover -s tests
+   python -m unittest discover -s tests -v
    ```

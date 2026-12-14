@@ -1,4 +1,4 @@
-"""Runtime manager that launches and stops user-created child Telegram bots."""
+"""Runtime manager that launches, tracks, and stops user-created child Telegram bots."""
 
 from __future__ import annotations
 
@@ -6,36 +6,90 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-from aiogram import Bot, Dispatcher, F, Router
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import Message, TelegramObject
 
-from factory_db import ManagedBot
+from factory_db import FactoryStore, ManagedBot
 
 logger = logging.getLogger(__name__)
 
 
-def build_child_dispatcher(record: ManagedBot) -> Dispatcher:
+class _StatsMiddleware(BaseMiddleware):
+    def __init__(self, store: FactoryStore | None, record_id: int) -> None:
+        self.store = store
+        self.record_id = record_id
+
+    async def __call__(self, handler, event: TelegramObject, data: dict):
+        if self.store and isinstance(event, Message) and event.from_user:
+            self.store.record_interaction(self.record_id, event.from_user.id)
+        return await handler(event, data)
+
+
+def build_child_dispatcher(record: ManagedBot, store: FactoryStore | None = None) -> Dispatcher:
     """Create an isolated Dispatcher implementing the selected bot template."""
     dp = Dispatcher()
     router = Router()
     reply_map: dict[int, int] = {}
 
+    if store:
+        router.message.middleware(_StatsMiddleware(store, record.id))
+
+    def _current_welcome() -> str:
+        latest = store.get_bot(record.id) if store else None
+        return latest.welcome_text if latest else record.welcome_text
+
     @router.message(Command("start"))
     async def child_start(message: Message) -> None:
-        await message.answer(record.welcome_text)
+        await message.answer(_current_welcome())
+
+    @router.message(Command("help"))
+    async def child_help(message: Message) -> None:
+        await message.answer(
+            f"@{record.bot_username} ({record.template} bot)\n"
+            "Send a message to interact with this bot."
+        )
 
     if record.template == "welcome":
 
         @router.message(F.text)
         async def child_welcome_reply(message: Message) -> None:
-            await message.answer(record.welcome_text)
+            await message.answer(_current_welcome())
 
     elif record.template == "echo":
 
         @router.message(F.text)
         async def child_echo(message: Message) -> None:
             await message.answer(message.text or "")
+
+    elif record.template == "faq":
+
+        @router.message(F.text)
+        async def child_faq(message: Message) -> None:
+            text = message.text or ""
+            if store:
+                matched = store.find_faq_match(record.id, text)
+                if matched:
+                    await message.answer(matched)
+                    return
+                rules = store.list_faq_rules(record.id)
+                if rules:
+                    topics = ", ".join(r.keyword for r in rules)
+                    await message.answer(f"{_current_welcome()}\n\nAvailable FAQ keywords: {topics}")
+                    return
+            await message.answer(_current_welcome())
+
+    elif record.template == "feedback":
+
+        @router.message()
+        async def child_feedback(message: Message, bot: Bot) -> None:
+            sender = message.from_user
+            sender_tag = f"@{sender.username}" if sender and sender.username else f"User {sender.id if sender else 'unknown'}"
+            await bot.send_message(
+                chat_id=record.owner_id,
+                text=f"New Feedback for @{record.bot_username} from {sender_tag}:\n\n{message.text or '[Media message]'}",
+            )
+            await message.answer("Thank you! Your feedback has been submitted.")
 
     elif record.template == "support":
 
@@ -83,7 +137,8 @@ class _RunningEntry:
 class BotManager:
     """Tracks and controls polling tasks for all live child bots."""
 
-    def __init__(self) -> None:
+    def __init__(self, store: FactoryStore | None = None) -> None:
+        self.store = store
         self._running: dict[int, _RunningEntry] = {}
 
     def is_running(self, record_id: int) -> bool:
@@ -95,7 +150,7 @@ class BotManager:
             return
 
         bot = Bot(token=record.token)
-        dp = build_child_dispatcher(record)
+        dp = build_child_dispatcher(record, store=self.store)
 
         async def _runner() -> None:
             try:
@@ -121,6 +176,37 @@ class BotManager:
         except asyncio.CancelledError:
             pass
         await entry.bot.session.close()
+
+    async def restart_bot(self, record: ManagedBot) -> None:
+        await self.stop_bot(record.id)
+        await self.start_bot(record)
+
+    async def broadcast(self, record: ManagedBot, text: str) -> tuple[int, int]:
+        """Broadcast a message from the child bot to all tracked users. Returns (sent, failed)."""
+        if not self.store:
+            return 0, 0
+        user_ids = self.store.list_bot_user_ids(record.id)
+        if not user_ids:
+            return 0, 0
+        entry = self._running.get(record.id)
+        temp_bot = None
+        bot = entry.bot if entry else Bot(token=record.token)
+        if not entry:
+            temp_bot = bot
+
+        sent = 0
+        failed = 0
+        try:
+            for uid in user_ids:
+                try:
+                    await bot.send_message(chat_id=uid, text=text)
+                    sent += 1
+                except Exception:
+                    failed += 1
+        finally:
+            if temp_bot:
+                await temp_bot.session.close()
+        return sent, failed
 
     async def stop_all(self) -> None:
         for record_id in list(self._running):
