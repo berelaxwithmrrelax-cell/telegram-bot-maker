@@ -1,14 +1,18 @@
 # Telegram Bot Maker (Bot Factory)
 
+[![Tests](https://github.com/berelaxwithmrrelax-cell/telegram-bot-maker/actions/workflows/ci.yml/badge.svg)](https://github.com/berelaxwithmrrelax-cell/telegram-bot-maker/actions/workflows/ci.yml)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+
 A Python Telegram bot that lets users create, customize, host, monitor, and broadcast through live Telegram bots directly inside Telegram using tokens from [@BotFather](https://t.me/BotFather).
 
 ## 10 Built-In Bot Templates
-1. **Music Player Bot** (`music`) — `/play`, `/search` audio streaming via `yt-dlp`
-2. **Coupon Selling Bot** (`coupon`) — Per-bot SQLite store (`/coupons`, `/buy`, `/pay`, `/addproduct`, `/addcode`, `/approve`)
+1. **Music Player Bot** (`music`) — `/play`, `/search`, or plain-text song lookup via `yt-dlp`
+2. **Coupon Selling Bot** (`coupon`) — Per-bot SQLite store (`/coupons`, `/buy`, `/pay`, `/addproduct`, `/addcode`, `/pending`, `/approve`, `/reject`)
 3. **Support Forwarder Bot** (`support`) — Two-way relay between users and the bot owner
 4. **FAQ Auto-Reply Bot** (`faq`) — Keyword-triggered replies managed from `/mybots`
 5. **Feedback / Lead Collector** (`feedback`) — Collects submissions and forwards them to the owner
-6. **Notes / Todo Bot** (`notes`) — Per-user tasks (`/add`, `/list`, `/done`, `/clear`)
+6. **Notes / Todo Bot** (`notes`) — Per-user tasks (`/add`, `/list`, `/done`, `/clear`, or plain-text quick save)
 7. **Poll Maker Bot** (`poll`) — Create Telegram polls via `/poll Question | Opt1 | Opt2`
 8. **File / ID Inspector Bot** (`fileinfo`) — Returns user ID, chat ID, and Telegram media `file_id`s
 9. **Welcome Bot** (`welcome`) — Auto-replies with a customizable greeting
