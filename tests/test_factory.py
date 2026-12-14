@@ -93,6 +93,7 @@ class TestBotFactory(unittest.IsolatedAsyncioTestCase):
 
         fake_bot = MagicMock()
         fake_bot.send_message = AsyncMock()
+        fake_bot.set_my_commands = AsyncMock()
         fake_bot.session.close = AsyncMock()
         mock_bot_cls.return_value = fake_bot
 

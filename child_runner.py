@@ -8,9 +8,14 @@ from dataclasses import dataclass
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command
-from aiogram.types import Message, TelegramObject
+from aiogram.types import BotCommand, Message, TelegramObject
 
-from child_templates import TEMPLATE_BUILDERS
+from child_templates import (
+    TEMPLATE_BUILDERS,
+    TEMPLATE_MENU_COMMANDS,
+    TEMPLATE_START_HINTS,
+    start_markup_for,
+)
 from factory_db import FactoryStore, ManagedBot
 
 logger = logging.getLogger(__name__)
@@ -40,13 +45,18 @@ def build_child_dispatcher(record: ManagedBot, store: FactoryStore | None = None
         latest = store.get_bot(record.id) if store else None
         return latest.welcome_text if latest else record.welcome_text
 
+    def _start_text() -> str:
+        hint = TEMPLATE_START_HINTS.get(record.template, "")
+        welcome = _current_welcome()
+        return f"{welcome}\n\n{hint}" if hint else welcome
+
     @router.message(Command("start"))
     async def child_start(message: Message) -> None:
-        await message.answer(_current_welcome())
+        await message.answer(_start_text(), reply_markup=start_markup_for(record.template))
 
     @router.message(Command("help"))
     async def child_help(message: Message) -> None:
-        await message.answer(f"@{record.bot_username} ({record.template} bot)\n\n{_current_welcome()}")
+        await message.answer(f"@{record.bot_username} ({record.template} bot)\n\n{_start_text()}")
 
     builder = TEMPLATE_BUILDERS.get(record.template)
     if builder:
@@ -152,6 +162,13 @@ class BotManager:
 
         bot = Bot(token=record.token)
         dp = build_child_dispatcher(record, store=self.store)
+
+        cmds = [BotCommand(command=c, description=d) for c, d in TEMPLATE_MENU_COMMANDS.get(record.template, [])]
+        if cmds:
+            try:
+                await bot.set_my_commands(cmds)
+            except Exception as exc:
+                logger.debug("Could not set commands for @%s: %s", record.bot_username, exc)
 
         async def _runner() -> None:
             try:

@@ -1,4 +1,4 @@
-"""Template-specific handlers for child bots created inside Bot Maker."""
+"""Template-specific handlers, command menus, and start guides for child bots."""
 
 from __future__ import annotations
 
@@ -13,6 +13,76 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from factory_db import FactoryStore, ManagedBot
+
+TEMPLATE_MENU_COMMANDS: dict[str, list[tuple[str, str]]] = {
+    "music": [
+        ("start", "Show music menu"),
+        ("play", "Play a song by name or URL"),
+        ("search", "Search top 5 tracks"),
+        ("help", "Show help"),
+    ],
+    "coupon": [
+        ("start", "Open coupon store"),
+        ("coupons", "Browse available coupons"),
+        ("buy", "Create an order"),
+        ("pay", "Submit payment reference"),
+        ("myorders", "View your orders and codes"),
+        ("addproduct", "Admin: Add coupon product"),
+        ("addcode", "Admin: Add coupon codes"),
+        ("approve", "Admin: Approve an order"),
+    ],
+    "notes": [
+        ("start", "Show notes menu"),
+        ("add", "Add a new note or task"),
+        ("list", "List your saved notes"),
+        ("done", "Mark a note done"),
+        ("clear", "Clear all notes"),
+    ],
+    "poll": [
+        ("start", "Show poll instructions"),
+        ("poll", "Create a poll"),
+        ("help", "Show help"),
+    ],
+    "fileinfo": [
+        ("start", "Show your IDs and instructions"),
+        ("help", "Show help"),
+    ],
+    "faq": [("start", "Show welcome & FAQ topics"), ("help", "Show help")],
+    "support": [("start", "Start support chat"), ("help", "Show help")],
+    "feedback": [("start", "Send feedback"), ("help", "Show help")],
+    "welcome": [("start", "Show greeting"), ("help", "Show help")],
+    "echo": [("start", "Start echo bot"), ("help", "Show help")],
+}
+
+TEMPLATE_START_HINTS: dict[str, str] = {
+    "music": "Commands:\n/play <song name or URL>\n/search <song name>\n(Or just send any song name directly!)",
+    "coupon": "Customer: /coupons, /buy <id>, /pay <order_id> <ref>, /myorders\nOwner: /addproduct <title> | <price>, /addcode <id> <c1,c2>, /approve <order_id>",
+    "notes": "Commands:\n/add <note>\n/list\n/done <id>\n/clear",
+    "poll": "Usage:\n/poll Question | Option 1 | Option 2 | Option 3",
+    "fileinfo": "Send any text, photo, video, audio, sticker, or document to inspect its Telegram IDs.",
+    "faq": "Ask any question! (Owner can add keyword rules from the Bot Maker /mybots dashboard.)",
+    "support": "Send any message here and it will be forwarded directly to support.",
+    "feedback": "Send your feedback or suggestion anytime.",
+    "welcome": "Send any message to receive the greeting.",
+    "echo": "Send any text message and I will echo it back.",
+}
+
+
+def start_markup_for(template: str) -> InlineKeyboardMarkup | None:
+    if template == "coupon":
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="Browse Coupons", callback_data="cmenu:coupons"),
+                    InlineKeyboardButton(text="My Orders", callback_data="cmenu:orders"),
+                ]
+            ]
+        )
+    if template == "notes":
+        return InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="View My Notes", callback_data="nmenu:list")]]
+        )
+    return None
 
 
 def _register_music(router: Router, record: ManagedBot, store: FactoryStore | None, get_welcome: Callable[[], str]) -> None:
@@ -109,24 +179,57 @@ def _register_music(router: Router, record: ManagedBot, store: FactoryStore | No
         status = await query.message.edit_text(f"Downloading {title}...")
         await _send_song(query.message.chat.id, url, bot, status)
 
+    @router.message(F.text & ~F.text.startswith("/"))
+    async def music_plain_text(message: Message, bot: Bot) -> None:
+        query = (message.text or "").strip()
+        if not query:
+            return
+        status = await message.answer(f"Fetching '{query}'...")
+        target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
+        await _send_song(message.chat.id, target, bot, status)
+
 
 def _register_coupon(router: Router, record: ManagedBot, store: FactoryStore | None, get_welcome: Callable[[], str]) -> None:
     if not store:
         return
 
-    @router.message(Command("coupons"))
-    async def c_coupons(message: Message) -> None:
+    def _coupons_payload() -> tuple[str, InlineKeyboardMarkup | None]:
         products = store.list_child_products(record.id)
         if not products:
-            await message.answer("No coupons listed yet. Owner can add with /addproduct Name | Price")
-            return
+            return "No coupons listed yet. Owner can add with /addproduct Name | Price", None
         lines = ["Available Coupons:\n"]
         buttons = []
         for p in products:
             lines.append(f"#{p.id} - {p.title} ({p.price:.2f}) [{p.stock} left]")
             if p.stock > 0:
                 buttons.append([InlineKeyboardButton(text=f"Buy #{p.id} {p.title}", callback_data=f"cbuy:{p.id}")])
-        await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
+        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+
+    def _orders_text(user_id: int) -> str:
+        orders = store.list_child_user_orders(record.id, user_id)
+        if not orders:
+            return "No orders yet. Use /coupons to browse."
+        return "\n".join(
+            f"#{o.id} {o.product_title} [{o.status}]" + (f" | Code: {o.delivered_code}" if o.delivered_code else "")
+            for o in orders
+        )
+
+    @router.message(Command("coupons"))
+    async def c_coupons(message: Message) -> None:
+        text, markup = _coupons_payload()
+        await message.answer(text, reply_markup=markup)
+
+    @router.callback_query(F.data.startswith("cmenu:"))
+    async def cb_cmenu(query: CallbackQuery) -> None:
+        await query.answer()
+        if not query.message:
+            return
+        target = (query.data or "").split(":", 1)[1]
+        if target == "coupons":
+            text, markup = _coupons_payload()
+            await query.message.answer(text, reply_markup=markup)
+        elif target == "orders":
+            await query.message.answer(_orders_text(query.from_user.id))
 
     @router.message(Command("buy"))
     async def c_buy(message: Message, command: CommandObject) -> None:
@@ -183,15 +286,7 @@ def _register_coupon(router: Router, record: ManagedBot, store: FactoryStore | N
     async def c_orders(message: Message) -> None:
         if not message.from_user:
             return
-        orders = store.list_child_user_orders(record.id, message.from_user.id)
-        if not orders:
-            await message.answer("No orders yet.")
-            return
-        lines = [
-            f"#{o.id} {o.product_title} [{o.status}]" + (f" | Code: {o.delivered_code}" if o.delivered_code else "")
-            for o in orders
-        ]
-        await message.answer("\n".join(lines))
+        await message.answer(_orders_text(message.from_user.id))
 
     @router.message(Command("addproduct"))
     async def c_addproduct(message: Message, command: CommandObject) -> None:
@@ -256,6 +351,12 @@ def _register_notes(router: Router, record: ManagedBot, store: FactoryStore | No
     if not store:
         return
 
+    def _notes_text(user_id: int) -> str:
+        rows = store.list_notes(record.id, user_id)
+        if not rows:
+            return "No notes yet. Add one with /add <text>"
+        return "\n".join(f"{'[x]' if done else '[ ]'} #{nid}: {txt}" for nid, txt, done in rows)
+
     @router.message(Command("add"))
     async def n_add(message: Message, command: CommandObject) -> None:
         if not message.from_user or not (command.args or "").strip():
@@ -268,12 +369,13 @@ def _register_notes(router: Router, record: ManagedBot, store: FactoryStore | No
     async def n_list(message: Message) -> None:
         if not message.from_user:
             return
-        rows = store.list_notes(record.id, message.from_user.id)
-        if not rows:
-            await message.answer("No notes yet. Add one with /add <text>")
-            return
-        lines = [f"{'[x]' if done else '[ ]'} #{nid}: {txt}" for nid, txt, done in rows]
-        await message.answer("\n".join(lines))
+        await message.answer(_notes_text(message.from_user.id))
+
+    @router.callback_query(F.data == "nmenu:list")
+    async def cb_nlist(query: CallbackQuery) -> None:
+        await query.answer()
+        if query.message:
+            await query.message.answer(_notes_text(query.from_user.id))
 
     @router.message(Command("done"))
     async def n_done(message: Message, command: CommandObject) -> None:
@@ -302,7 +404,7 @@ def _register_poll(router: Router, record: ManagedBot, store: FactoryStore | Non
 
 
 def _register_fileinfo(router: Router, record: ManagedBot, store: FactoryStore | None, get_welcome: Callable[[], str]) -> None:
-    @router.message()
+    @router.message(~Command("start", "help"))
     async def f_inspect(message: Message) -> None:
         uid = message.from_user.id if message.from_user else "unknown"
         lines = [f"User ID: {uid}", f"Chat ID: {message.chat.id}", f"Chat Type: {message.chat.type}"]
