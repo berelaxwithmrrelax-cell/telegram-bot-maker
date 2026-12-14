@@ -10,6 +10,7 @@ from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command
 from aiogram.types import Message, TelegramObject
 
+from child_templates import TEMPLATE_BUILDERS
 from factory_db import FactoryStore, ManagedBot
 
 logger = logging.getLogger(__name__)
@@ -45,12 +46,12 @@ def build_child_dispatcher(record: ManagedBot, store: FactoryStore | None = None
 
     @router.message(Command("help"))
     async def child_help(message: Message) -> None:
-        await message.answer(
-            f"@{record.bot_username} ({record.template} bot)\n"
-            "Send a message to interact with this bot."
-        )
+        await message.answer(f"@{record.bot_username} ({record.template} bot)\n\n{_current_welcome()}")
 
-    if record.template == "welcome":
+    builder = TEMPLATE_BUILDERS.get(record.template)
+    if builder:
+        builder(router, record, store, _current_welcome)
+    elif record.template == "welcome":
 
         @router.message(F.text)
         async def child_welcome_reply(message: Message) -> None:
@@ -176,10 +177,6 @@ class BotManager:
         except asyncio.CancelledError:
             pass
         await entry.bot.session.close()
-
-    async def restart_bot(self, record: ManagedBot) -> None:
-        await self.stop_bot(record.id)
-        await self.start_bot(record)
 
     async def broadcast(self, record: ManagedBot, text: str) -> tuple[int, int]:
         """Broadcast a message from the child bot to all tracked users. Returns (sent, failed)."""

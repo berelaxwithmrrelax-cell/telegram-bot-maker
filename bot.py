@@ -34,9 +34,14 @@ router = Router()
 DEFAULT_WELCOMES = {
     "welcome": "Hello! Thanks for messaging me.",
     "support": "Welcome to Support! Send your message here and our team will reply.",
-    "echo": "Echo Bot ready! Send any text message.",
     "faq": "Welcome! Ask a question and I'll reply with the matching FAQ answer.",
     "feedback": "Send your feedback or suggestion here — our team reads every message!",
+    "music": "Music Bot ready! Use /play <song name> or /search <song name>.",
+    "coupon": "Coupon Store ready! Users: /coupons, /buy, /pay, /myorders. Owner: /addproduct, /addcode, /approve.",
+    "notes": "Notes Bot ready! Use /add <note>, /list, /done <id>, /clear.",
+    "poll": "Poll Maker Bot ready! Use /poll Question | Option 1 | Option 2.",
+    "fileinfo": "ID Inspector ready! Send any text, photo, video, sticker, or file to get IDs.",
+    "echo": "Echo Bot ready! Send any text message.",
 }
 
 
@@ -61,11 +66,26 @@ def _is_allowed(user_id: int | None) -> bool:
 def _template_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="Welcome Bot (Auto-reply)", callback_data="tpl:welcome")],
-            [InlineKeyboardButton(text="Support Forwarder Bot (2-Way)", callback_data="tpl:support")],
-            [InlineKeyboardButton(text="FAQ Auto-Reply Bot", callback_data="tpl:faq")],
-            [InlineKeyboardButton(text="Feedback / Lead Collector", callback_data="tpl:feedback")],
-            [InlineKeyboardButton(text="Echo Bot", callback_data="tpl:echo")],
+            [
+                InlineKeyboardButton(text="Music Player Bot", callback_data="tpl:music"),
+                InlineKeyboardButton(text="Coupon Selling Bot", callback_data="tpl:coupon"),
+            ],
+            [
+                InlineKeyboardButton(text="Support (2-Way)", callback_data="tpl:support"),
+                InlineKeyboardButton(text="FAQ Auto-Reply", callback_data="tpl:faq"),
+            ],
+            [
+                InlineKeyboardButton(text="Feedback Collector", callback_data="tpl:feedback"),
+                InlineKeyboardButton(text="Notes / Todo Bot", callback_data="tpl:notes"),
+            ],
+            [
+                InlineKeyboardButton(text="Poll Maker Bot", callback_data="tpl:poll"),
+                InlineKeyboardButton(text="File / ID Inspector", callback_data="tpl:fileinfo"),
+            ],
+            [
+                InlineKeyboardButton(text="Welcome Bot", callback_data="tpl:welcome"),
+                InlineKeyboardButton(text="Echo Bot", callback_data="tpl:echo"),
+            ],
         ]
     )
 
@@ -131,7 +151,7 @@ async def cmd_start(message: Message) -> None:
     await message.answer(
         "Welcome to Telegram Bot Maker!\n"
         "Create, customize, and host live Telegram bots directly inside Telegram.\n\n"
-        "Templates: Welcome, Support (2-way), FAQ Auto-Reply, Feedback Collector, Echo.\n\n"
+        "10 Templates: Music Bot, Coupon Store, Support (2-Way), FAQ, Feedback, Notes/Todo, Poll Maker, File/ID Inspector, Welcome, Echo.\n\n"
         "Commands:\n"
         "/newbot - Create & launch a new bot\n"
         "/mybots - Manage bots, stats, FAQ rules & broadcast\n"
@@ -235,7 +255,7 @@ async def step_welcome(message: Message, state: FSMContext) -> None:
 
     await MANAGER.start_bot(record)
     await state.clear()
-    extra = "\nUse /mybots → Add FAQ Rule to configure keyword replies!" if template == "faq" else ""
+    extra = "\nUse /mybots -> Add FAQ Rule to configure keyword replies!" if template == "faq" else ""
     await message.answer(
         f"Your bot @{record.bot_username} is now LIVE!\n"
         f"Template: {record.template}\n"
@@ -316,10 +336,7 @@ async def cb_bot_control(query: CallbackQuery, state: FSMContext) -> None:
             if not STORE.get_owner_bot(record_id, owner_id):
                 return
             rules = STORE.list_faq_rules(record_id)
-            if not rules:
-                msg = "No FAQ rules added yet."
-            else:
-                msg = "FAQ Rules:\n" + "\n".join(f"- {r.keyword} -> {r.reply_text}" for r in rules)
+            msg = "No FAQ rules added yet." if not rules else "FAQ Rules:\n" + "\n".join(f"- {r.keyword} -> {r.reply_text}" for r in rules)
             if query.message:
                 await query.message.answer(msg)
         elif action == "broadcast":
@@ -339,9 +356,8 @@ async def handle_new_welcome(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
     data = await state.get_data()
-    record_id = data["target_bot_id"]
     try:
-        record = STORE.update_welcome(record_id, message.from_user.id, message.text or "")
+        record = STORE.update_welcome(data["target_bot_id"], message.from_user.id, message.text or "")
     except ValueError as exc:
         await message.answer(str(exc))
         return

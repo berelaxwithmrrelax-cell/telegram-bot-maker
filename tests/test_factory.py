@@ -1,4 +1,4 @@
-"""Tests for FactoryStore, FAQ/stats/users, and BotManager child bot lifecycle."""
+"""Tests for FactoryStore, all 10 bot templates, coupon/notes stores, and BotManager."""
 
 import asyncio
 import tempfile
@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from child_runner import BotManager, build_child_dispatcher
-from factory_db import FactoryStore, mask_token
+from factory_db import VALID_TEMPLATES, FactoryStore, mask_token
 
 
 class TestBotFactory(unittest.IsolatedAsyncioTestCase):
@@ -22,14 +22,7 @@ class TestBotFactory(unittest.IsolatedAsyncioTestCase):
         token = "123456789:AABBCCDDEEFFGGHHIIJJ"
         self.assertEqual(mask_token(token), "123456...IIJJ")
 
-        rec = self.store.add_bot(
-            owner_id=999,
-            tg_bot_id=123456789,
-            bot_username="my_child_bot",
-            token=token,
-            template="faq",
-            welcome_text="Hello FAQ!",
-        )
+        rec = self.store.add_bot(999, 123456789, "my_child_bot", token, "faq", "Hello FAQ!")
         self.assertEqual(rec.status, "running")
         self.assertEqual(len(self.store.list_running_bots()), 1)
 
@@ -38,10 +31,7 @@ class TestBotFactory(unittest.IsolatedAsyncioTestCase):
 
         rule = self.store.add_faq_rule(rec.id, 999, "Price", "Plans start at 199 INR")
         self.assertEqual(rule.keyword, "price")
-        self.assertEqual(
-            self.store.find_faq_match(rec.id, "What is the price today?"),
-            "Plans start at 199 INR",
-        )
+        self.assertEqual(self.store.find_faq_match(rec.id, "What is the price today?"), "Plans start at 199 INR")
 
         self.store.record_interaction(rec.id, 5001)
         self.store.record_interaction(rec.id, 5001)
@@ -60,13 +50,30 @@ class TestBotFactory(unittest.IsolatedAsyncioTestCase):
         self.store.delete_bot(rec.id, 999)
         self.assertEqual(len(self.store.list_owner_bots(999)), 0)
 
-    def test_build_child_dispatchers(self) -> None:
-        for tpl in ("welcome", "support", "echo", "faq", "feedback"):
+    def test_child_notes_and_coupon_stores(self) -> None:
+        notes_bot = self.store.add_bot(10, 20, "notes_bot", "111:NOTESTOKEN12345", "notes", "Hi")
+        nid = self.store.add_note(notes_bot.id, 55, "Buy milk")
+        self.assertEqual(len(self.store.list_notes(notes_bot.id, 55)), 1)
+        self.assertTrue(self.store.mark_note_done(notes_bot.id, 55, nid))
+        self.assertEqual(self.store.clear_notes(notes_bot.id, 55), 1)
+
+        coupon_bot = self.store.add_bot(10, 21, "coupon_bot", "222:COUPONTOKEN1234", "coupon", "Hi")
+        pid = self.store.add_child_product(coupon_bot.id, "Spotify 1M", 99.0)
+        self.assertEqual(self.store.add_child_codes(coupon_bot.id, pid, ["SPOT-1", "SPOT-2"]), 2)
+        order = self.store.create_child_order(coupon_bot.id, 77, "buyer", pid)
+        self.store.submit_child_payment(coupon_bot.id, order.id, 77, "UTR777")
+        delivered = self.store.approve_child_order(coupon_bot.id, order.id)
+        self.assertEqual(delivered.status, "delivered")
+        self.assertEqual(delivered.delivered_code, "SPOT-1")
+
+    def test_build_all_10_child_dispatchers(self) -> None:
+        self.assertEqual(len(VALID_TEMPLATES), 10)
+        for idx, tpl in enumerate(VALID_TEMPLATES):
             rec = self.store.add_bot(
                 owner_id=100,
-                tg_bot_id=200,
+                tg_bot_id=200 + idx,
                 bot_username=f"{tpl}_bot",
-                token=f"11111{tpl}:TOKENVALUE12345",
+                token=f"1111{idx}{tpl}:TOKENVALUE12345",
                 template=tpl,
                 welcome_text="Hi there",
             )
@@ -80,14 +87,7 @@ class TestBotFactory(unittest.IsolatedAsyncioTestCase):
         mock_build_dp: MagicMock,
         mock_bot_cls: MagicMock,
     ) -> None:
-        rec = self.store.add_bot(
-            owner_id=100,
-            tg_bot_id=200,
-            bot_username="live_test_bot",
-            token="999999:AABBCCDDEEFF",
-            template="echo",
-            welcome_text="Hi",
-        )
+        rec = self.store.add_bot(100, 200, "live_test_bot", "999999:AABBCCDDEEFF", "echo", "Hi")
         self.store.record_interaction(rec.id, 7001)
         self.store.record_interaction(rec.id, 7002)
 
